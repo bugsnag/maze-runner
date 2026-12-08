@@ -10,10 +10,11 @@ require_relative '../lib/maze'
 require_relative '../lib/maze/loggers/logger'
 
 class DatadogMetricsIngester
-  def initialize(api_key:, app_key:, host: 'platforms-benchmark', prefix: nil)
+  def initialize(api_key:, app_key: nil, host: 'platforms-benchmark', prefix: nil)
     configuration = DatadogAPIClient::Configuration.new
     configuration.api_key['apiKeyAuth'] = api_key
-    configuration.api_key['appKeyAuth'] = app_key
+    # Submitting metrics only requires an API key; the application key is optional
+    configuration.api_key['appKeyAuth'] = app_key unless app_key.to_s.empty?
 
     api_client = DatadogAPIClient::APIClient.new(configuration)
     @api = DatadogAPIClient::V2::MetricsAPI.new(api_client)
@@ -26,7 +27,7 @@ class DatadogMetricsIngester
       text 'Ingest CSV metrics into Datadog'
       opt :csv_file, 'Path to the CSV file containing metrics', type: :string, required: true
       opt :api_key, 'Datadog API key', type: :string
-      opt :app_key, 'Datadog App key', type: :string
+      opt :app_key, 'Datadog App key (optional, not needed to submit metrics)', type: :string
       opt :prefix, 'Prefix to prepend to metric names', type: :string
     end
 
@@ -42,7 +43,6 @@ class DatadogMetricsIngester
     errors = []
     errors << "CSV file is missing" if csv_file.to_s.empty?
     errors << "API key is missing" if api_key.to_s.empty?
-    errors << "App key is missing" if app_key.to_s.empty?
     abort(errors) unless errors.empty?
 
     new(api_key: api_key, app_key: app_key, prefix: opts[:prefix]).ingest_csv(csv_file)
@@ -86,9 +86,15 @@ class DatadogMetricsIngester
   end
 
   def parse_timestamp(timestamp_str)
-    Time.strptime(timestamp_str, "%a %b %d %H:%M:%S GMT %Y").to_i
+    Time.iso8601(timestamp_str.to_s.strip).to_i
   rescue ArgumentError
-    Time.now.to_i
+    begin
+      # Legacy format, e.g. "Mon Nov 03 10:05:34 GMT 2025"
+      Time.strptime("#{timestamp_str.to_s.strip} +0000", "%a %b %d %H:%M:%S GMT %Y %z").to_i
+    rescue ArgumentError
+      $logger.warn "Unable to parse timestamp '#{timestamp_str}', using current time"
+      Time.now.to_i
+    end
   end
 
   def build_tags(row)
@@ -100,7 +106,7 @@ class DatadogMetricsIngester
     tags
   end
 
-  def send_metric(name, value, tags, type = DatadogAPIClient::V2::MetricIntakeType::GAUGE, timestamp = Time.now.to_i)
+  def send_metric(name, value, tags, type: DatadogAPIClient::V2::MetricIntakeType::GAUGE, timestamp: Time.now.to_i)
     metric_series = DatadogAPIClient::V2::MetricSeries.new(
       metric: name,
       type: type,
@@ -134,7 +140,7 @@ class DatadogMetricsIngester
     return if cpu_values.empty?
 
     avg_cpu = cpu_values.sum / cpu_values.size
-    send_metric('benchmark.cpu_usage_percent', avg_cpu, tags, timestamp)
+    send_metric('benchmark.cpu_usage_percent', avg_cpu, tags, timestamp: timestamp)
   end
 
   def process_run_metrics(row, base_tags, timestamp)
@@ -174,7 +180,7 @@ class DatadogMetricsIngester
       total_iters = row['totalIterations'].to_f
       if total_iters > 0
         avg = total_time / total_iters
-        send_metric('benchmark.avg_time_per_iteration_ns', avg, tags, timestamp)
+        send_metric('benchmark.avg_time_per_iteration_ns', avg, tags, timestamp: timestamp)
       end
     end
   end
@@ -184,7 +190,7 @@ class DatadogMetricsIngester
   end
 
   def send_if_valid(metric, value, tags, timestamp)
-    send_metric(metric, value.to_f, tags, timestamp) if valid_value?(value)
+    send_metric(metric, value.to_f, tags, timestamp: timestamp) if valid_value?(value)
   end
 end
 

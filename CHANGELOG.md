@@ -1,3 +1,9 @@
+# v11.5.0 - 2026/12/08
+
+## Fixes
+
+- Make the Datadog app key optional in `benchmarks-to-datadog` and fix metric timestamp parsing and metric type handling [842](https://github.com/bugsnag/maze-runner/pull/842)
+
 # v11.4.0 - 2026/10/29
 
 ## Enhancements
